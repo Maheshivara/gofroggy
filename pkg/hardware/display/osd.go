@@ -5,6 +5,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/Maheshivara/gofroggy/pkg/hardware/dtb"
 )
 
 // osdDevice controls the system framebuffer overlay, not application pixels.
@@ -110,6 +112,10 @@ func (f *frame) configureOSD(cfg Config) error {
 	if !cfg.HideSystemOSD {
 		return nil
 	}
+	if noOSDLayer(f.board) {
+		fmt.Fprintln(os.Stderr, "display: HideSystemOSD ignored: the device tree describes no OSD framebuffer")
+		return nil
+	}
 	lease, err := acquireOSD()
 	if err != nil {
 		return fmt.Errorf("HideSystemOSD: %w", err)
@@ -124,4 +130,10 @@ func (f *frame) closeOSD() {
 		f.osd.Close()
 		f.osd = nil
 	}
+}
+
+// noOSDLayer reports whether the device tree lists framebuffers but no enabled
+// second one, so there is no /dev/fb1 overlay.
+func noOSDLayer(b *dtb.Board) bool {
+	return b != nil && len(b.Framebuffers) > 0 && !b.HasOSD()
 }

@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/Maheshivara/gofroggy/pkg/hardware/dtb"
 )
 
 const _BLACK_COLOR uint16 = 0x0000
@@ -28,6 +30,10 @@ type DisplayController interface {
 	// Scale returns render pixels per logical pixel (1, 1 when the
 	// configured Width and Height are used).
 	Scale() (sx, sy float64)
+
+	// Board returns what the device tree says about this device, or nil when
+	// no device tree was available.
+	Board() *dtb.Board
 
 	// Buffer returns the frame buffer (Width*Height RGB565 pixels, row by
 	// row). The slice stays the same until Close.
@@ -138,6 +144,45 @@ func ParseBackend(s string) (Backend, error) {
 	return BackendAuto, fmt.Errorf("unknown display backend %q (want auto, bridge, direct, fb or ge)", s)
 }
 
+// Layer selects the framebuffer the fb backend draws on.
+type Layer uint8
+
+const (
+	// LayerFB0 is the main graphics layer. The display engine rotates and
+	// resamples it on its way to the panel, which can soften fine detail.
+	LayerFB0 Layer = iota
+
+	// LayerFB1 is the overlay layer, which has the panel's native portrait
+	// geometry. Frames are rotated in software and shown opaque on top of
+	// fb0, so nothing in the display engine resamples them.
+	LayerFB1
+)
+
+// String returns the layer name.
+func (l Layer) String() string {
+	switch l {
+	case LayerFB0:
+		return "fb0"
+	case LayerFB1:
+		return "fb1"
+	default:
+		return fmt.Sprintf("layer(%d)", uint8(l))
+	}
+}
+
+// ParseLayer parses "fb0" or "fb1" (empty means fb0).
+func ParseLayer(s string) (Layer, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "fb0":
+		return LayerFB0, nil
+	case "fb1":
+		return LayerFB1, nil
+	}
+	return LayerFB0, fmt.Errorf("unknown layer %q (want fb0 or fb1)", s)
+}
+
+func (l Layer) device() string { return "/dev/" + l.String() }
+
 // ScalingMode chooses how render pixels occupy the physical display.
 type ScalingMode uint8
 
@@ -193,8 +238,14 @@ type Config struct {
 	BackgroundColor uint16
 
 	// HideSystemOSD blanks /dev/fb1 while active, hiding battery and volume OSD.
-	// Its previous blank state is restored on Close; default is false.
+	// Its previous blank state is restored on Close; default is false. It
+	// cannot be combined with LayerFB1.
 	HideSystemOSD bool
+
+	// Layer picks the framebuffer the fb backend draws on; default LayerFB0.
+	// LayerFB1 needs the fb backend (BackendAuto selects it). The stock
+	// software may still draw its battery or volume icon over the frame.
+	Layer Layer
 
 	// VSync requests hardware vertical synchronization when supported.
 	VSync bool
@@ -220,6 +271,16 @@ type Config struct {
 
 	// Rotation overrides FB rotation; Direct and Bridge use the vendor driver.
 	Rotation Rotation
+
+	// DTBPath overrides where the device tree is read from (a file, or a
+	// folder holding dtb.bin). Empty uses $GOFROGGY_DTB, then
+	// /mnt/sdcard/cubegm/dtb.bin. A path given here or in the environment
+	// must be readable; the default location may be absent (see Board).
+	DTBPath string
+
+	// Board supplies an already parsed device tree and skips reading one.
+	// Useful to share a single parse or to describe a device in tests.
+	Board *dtb.Board
 }
 
 // Rotation is a clockwise rotation of the render.
@@ -297,6 +358,13 @@ var directCtor func(cfg Config) (DisplayController, error)
 
 // NewDisplayController starts the backend chosen in cfg. Call Close when done.
 func NewDisplayController(cfg Config) (DisplayController, error) {
+	if cfg.Layer > LayerFB1 {
+		return nil, fmt.Errorf("invalid layer %d", cfg.Layer)
+	}
+	if cfg.Layer == LayerFB1 && cfg.Backend != BackendAuto && cfg.Backend != BackendFB {
+		return nil, fmt.Errorf("layer %s needs the fb backend, not %s", cfg.Layer, cfg.Backend)
+	}
+
 	backend := BackendFB
 	switch cfg.Backend {
 	case BackendDirect:
@@ -308,7 +376,7 @@ func NewDisplayController(cfg Config) (DisplayController, error) {
 	case BackendFB:
 		backend = BackendFB
 	default:
-		if directCtor != nil {
+		if directCtor != nil && cfg.Layer == LayerFB0 {
 			backend = BackendDirect
 		}
 	}
@@ -368,13 +436,12 @@ func resolveLogicalSize(cfg Config, renderW, renderH, panelW, panelH int) (int, 
 	return panelW, panelH
 }
 
-// readPanelSize returns the panel resolution reported by /dev/fb0 before the
-// driver is started (854x480 if it cannot be read).
-func readPanelSize() (w, h int) {
-	w, h = 854, 480
+// readFBPanelSize returns the panel resolution reported by /dev/fb0 before the
+// driver is started; ok is false when it cannot be read.
+func readFBPanelSize() (w, h int, ok bool) {
 	fd, err := syscall.Open("/dev/fb0", syscall.O_RDONLY, 0)
 	if err != nil {
-		return w, h
+		return 0, 0, false
 	}
 
 	defer func() { _ = syscall.Close(fd) }()
@@ -385,7 +452,7 @@ func readPanelSize() (w, h int) {
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x4600,
 		uintptr(unsafe.Pointer(&vinfo[0])))
 	if errno == 0 && vinfo[0] > 0 && vinfo[1] > 0 && vinfo[0] <= 4096 && vinfo[1] <= 4096 {
-		w, h = int(vinfo[0]), int(vinfo[1])
+		return int(vinfo[0]), int(vinfo[1]), true
 	}
-	return w, h
+	return 0, 0, false
 }

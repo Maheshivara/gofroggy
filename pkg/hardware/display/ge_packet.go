@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+
+	"github.com/Maheshivara/gofroggy/pkg/hardware/dtb"
 )
 
 // Captured 232-byte SF3000 command packet validated by the hardware tests.
@@ -16,7 +18,49 @@ const (
 	gePanelWidth  = 854
 	gePanelHeight = 480
 	geFrameBytes  = gePanelWidth * gePanelHeight * 2
+
+	// Framebuffer base the packet was captured with (fb0 smem_start).
+	gePhysBaseObserved = 0x0af92000
+
+	// The packet was recorded with the panel scanned out rotated 270 degrees
+	// according to /hcrtos/rotate in the device tree.
+	geCapturedRotation = 270
 )
+
+// geCheckBoard refuses a device whose device tree contradicts what the
+// captured command packet was recorded on. It runs before any device is
+// touched. A tree that is silent about a property does not block the backend.
+func geCheckBoard(b *dtb.Board) error {
+	if b == nil {
+		return nil
+	}
+	if w, h, ok := boardPanel(b); ok && (w != gePanelWidth || h != gePanelHeight) {
+		return fmt.Errorf("SF3000 GE backend is built for a %dx%d panel but the device tree (%s) describes %dx%d",
+			gePanelWidth, gePanelHeight, b.Path, w, h)
+	}
+	if r := b.Rotation; r.Present && r.Degrees != geCapturedRotation {
+		return fmt.Errorf("SF3000 GE backend is built for rotate=%d but the device tree (%s) says %d",
+			geCapturedRotation, b.Path, r.Degrees)
+	}
+	return nil
+}
+
+// geBaseKnown accepts the framebuffer base seen on the captured device, or
+// one the device tree's static framebuffer predicts.
+func geBaseKnown(b *dtb.Board, base uint32) bool {
+	if base == gePhysBaseObserved {
+		return true
+	}
+	if b == nil || b.BootFramebuffer == nil {
+		return false
+	}
+	for _, c := range b.BootFramebuffer.PageBases() {
+		if c == base {
+			return true
+		}
+	}
+	return false
+}
 
 var geCapturedWords = [...]uint32{
 	0x0206870f, 0x00a03009, 0x0bc14800, 0x000061e0,

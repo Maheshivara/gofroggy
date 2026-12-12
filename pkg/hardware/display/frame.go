@@ -9,13 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"unsafe"
+
+	"github.com/Maheshivara/gofroggy/pkg/hardware/dtb"
 )
 
 // frame is the frame buffer and drawing code shared by all backends.
 type frame struct {
 	osd          *osdLease
-	w, h         int // render size
-	lw, lh       int // logical size (configured size or panel size)
+	board        *dtb.Board // device tree facts; nil when none was available
+	w, h         int        // render size
+	lw, lh       int        // logical size (configured size or panel size)
 	buf          []uint16
 	presentation presentation
 
@@ -28,6 +31,9 @@ type frame struct {
 	forceCompare    bool // Clear requires checking final pixels, not intermediate writes
 	dirty           damage
 }
+
+// Board returns what the device tree says about this device, or nil.
+func (f *frame) Board() *dtb.Board { return f.board }
 
 // LogicalSize returns the configured logical size, or the panel size.
 func (f *frame) LogicalSize() (int, int) {
