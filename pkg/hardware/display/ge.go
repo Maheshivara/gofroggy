@@ -19,14 +19,13 @@ import (
 )
 
 const (
-	geQueryIoctl       = 0x20002305
-	geWaitIoctl        = 0x20002304
-	geRegisterBytes    = 0x2000
-	geQueueMmapOffset  = 0x2000
-	geMaximumFBLen     = 32 << 20
-	geMipsVsyncIoctl   = 0x80044620
-	geVirtualPages     = 15
-	gePhysBaseObserved = 0x0af92000
+	geQueryIoctl      = 0x20002305
+	geWaitIoctl       = 0x20002304
+	geRegisterBytes   = 0x2000
+	geQueueMmapOffset = 0x2000
+	geMaximumFBLen    = 32 << 20
+	geMipsVsyncIoctl  = 0x80044620
+	geVirtualPages    = 15
 )
 
 // GEDisplayController renders RGB565 using the SF3000 graphics engine.
@@ -96,7 +95,15 @@ func NewGEDisplayController(cfg Config) (d *GEDisplayController, err error) {
 	if cfg.Rotation != RotationNone && cfg.Rotation != RotationC90 {
 		return nil, fmt.Errorf("SF3000 GE supports only its established 90-degree clockwise path, got %s", cfg.Rotation)
 	}
+	board, err := loadBoard(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err = geCheckBoard(board); err != nil {
+		return nil, err
+	}
 	d = &GEDisplayController{fbfd: -1, gefd: -1, check: !cfg.DisableFrameCheck, vsync: cfg.VSync}
+	d.frame.board = board
 	// Capture the allocated controller *before* any return statement. With
 	// named results, `return nil, err` sets d=nil before defers execute.
 	// Closing the named result would therefore panic and hide the real error.
@@ -151,7 +158,7 @@ func NewGEDisplayController(cfg Config) (d *GEDisplayController, err error) {
 	if y == 0 || yoff%gePanelHeight != 0 {
 		layoutIssues = append(layoutIssues, "display offset")
 	}
-	if d.fbBase != gePhysBaseObserved {
+	if !geBaseKnown(board, d.fbBase) {
 		layoutIssues = append(layoutIssues, "physical base")
 	}
 	if d.fbLen < 17*geFrameBytes || d.fbLen > geMaximumFBLen {

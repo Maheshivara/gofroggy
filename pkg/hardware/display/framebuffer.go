@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/Maheshivara/gofroggy/pkg/hardware/dtb"
 )
 
 // SF3000/MIPS uses the MIPS _IOW encoding (not the generic Linux value).
@@ -81,9 +83,17 @@ func fbIoctlVal(fd int, req, val uintptr) error {
 }
 
 // fbDetectRotation returns the clockwise rotation (0, 90, 180 or 270) to
-// apply and where it came from
-func fbDetectRotation(xres, yres int) (int, string) {
-	// On this device, /hcrtos/rotate/rotate == 00 00 01 0e = 270.
+// apply and where it came from.
+func fbDetectRotation(board *dtb.Board, xres, yres int) (int, string) {
+	// The device tree states the rotation the firmware applies to the panel:
+	// on the SF3000 /hcrtos/rotate/rotate is 270, and the framebuffer has to
+	// be written rotated by the opposite half-turn (see the 180 correction).
+	if board != nil && board.Rotation.Present {
+		return (board.Rotation.Degrees + 180) % 360,
+			fmt.Sprintf("%s /hcrtos/rotate=%d (180 corrected)", board.Path, board.Rotation.Degrees)
+	}
+
+	// No usable dtb.bin: ask the kernel's copy of the tree instead.
 	for _, base := range []string{
 		"/proc/device-tree",
 		"/sys/firmware/devicetree/base",
@@ -129,7 +139,13 @@ type FBDisplayController struct {
 	srcY       []int32 // panel y -> buf column (rot 90/270) or buf row
 	fd         int
 	mem        []byte
-	pix        []uint16 // mem as RGB565 pixels
+	pix        []uint16 // mem as RGB565 pixels (fb0)
+	pix32      []uint32 // mem as 32 bit pixels (fb1)
+	table      []uint32 // RGB565 -> pix32 pixel value
+	inPlace    bool     // one page, written while it is displayed (fb1)
+	layer      Layer
+	saved      []byte // fb1 content found at start, put back on Close
+	savedAt    int
 	vinfo      fbVarScreeninfo
 	xres       int
 	yres       int
@@ -169,10 +185,23 @@ var _ DisplayController = (*FBDisplayController)(nil)
 // NewFBDisplayController opens /dev/fb0 without changing its display mode.
 // Inactive framebuffer pages require exclusive ownership.
 func NewFBDisplayController(cfg Config) (*FBDisplayController, error) {
-	// Not os.OpenFile: an *os.File would close the fd when garbage collected.
-	fd, err := syscall.Open("/dev/fb0", syscall.O_RDWR, 0)
+	board, err := loadBoard(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("open /dev/fb0: %w", err)
+		return nil, err
+	}
+
+	if cfg.Layer == LayerFB1 && cfg.HideSystemOSD {
+		return nil, fmt.Errorf("HideSystemOSD blanks /dev/fb1 and cannot be combined with layer fb1")
+	}
+	if cfg.Layer == LayerFB1 && noOSDLayer(board) {
+		return nil, fmt.Errorf("layer fb1: the device tree (%s) describes no fb1", board.Path)
+	}
+
+	// Not os.OpenFile: an *os.File would close the fd when garbage collected.
+	device := cfg.Layer.device()
+	fd, err := syscall.Open(device, syscall.O_RDWR, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", device, err)
 	}
 
 	fail := func(err error) (*FBDisplayController, error) {
@@ -192,19 +221,21 @@ func NewFBDisplayController(cfg Config) (*FBDisplayController, error) {
 	panelW, panelH := int(v.Xres), int(v.Yres)
 	// Do not force RGB565, resize the virtual framebuffer, or reset the pan
 	// offset. The vendor driver may have configured all of these already.
-	if v.BitsPerPixel != 16 ||
-		v.Red.Offset != 11 || v.Red.Length != 5 || v.Green.Offset != 5 ||
-		v.Green.Length != 6 || v.Blue.Offset != 0 || v.Blue.Length != 5 ||
-		v.Transp.Length != 0 {
-		return fail(fmt.Errorf("framebuffer mode is not RGB565: bpp=%d R=%v G=%v B=%v A=%v",
-			v.BitsPerPixel, v.Red, v.Green, v.Blue, v.Transp))
+	table, err := fbPixelTable(&v)
+	if err != nil {
+		return fail(fmt.Errorf("%s: %w", device, err))
+	}
+	if table != nil && cfg.Layer == LayerFB0 {
+		return fail(fmt.Errorf("%s: framebuffer mode is not RGB565: bpp=%d R=%v G=%v B=%v A=%v",
+			device, v.BitsPerPixel, v.Red, v.Green, v.Blue, v.Transp))
 	}
 	if panelW <= 0 || panelH <= 0 || int(v.XresVirtual) < panelW {
 		return fail(fmt.Errorf("invalid framebuffer geometry %dx%d virtual=%dx%d",
 			panelW, panelH, v.XresVirtual, v.YresVirtual))
 	}
 
-	rot, rotSource := fbDetectRotation(panelW, panelH)
+	warnPanelMismatch(board, panelW, panelH)
+	rot, rotSource := fbDetectRotation(board, panelW, panelH)
 	if cfg.Rotation != RotationNone {
 		rot = cfg.Rotation.Degrees() // forced, instead of the device's
 		rotSource = "Config.Rotation=" + cfg.Rotation.String()
@@ -214,31 +245,43 @@ func NewFBDisplayController(cfg Config) (*FBDisplayController, error) {
 	lw, lh := max(panelW, panelH), min(panelW, panelH)
 
 	var baseFrame frame
+	baseFrame.board = board
 	if err := baseFrame.configure(cfg, lw, lh); err != nil {
 		return fail(err)
 	}
 
 	xres, yres := int(v.Xres), int(v.Yres)
-	stride := max(int(fix.LineLength)/2, xres)
+	bytesPerPixel := int(v.BitsPerPixel) / 8
+	stride := max(int(fix.LineLength)/bytesPerPixel, xres)
 
-	if fix.LineLength == 0 || int(fix.LineLength)%2 != 0 || stride < xres {
+	if fix.LineLength == 0 || int(fix.LineLength)%bytesPerPixel != 0 || stride < xres {
 		return fail(fmt.Errorf("invalid framebuffer line length %d", fix.LineLength))
 	}
 	// Only complete, addressable framebuffer pages may be used. Extra virtual
 	// height (15 pages on the observed SF3000) is preserved without modification.
-	pageBytes := stride * yres * 2
+	pageBytes := stride * yres * bytesPerPixel
 	available := min(int(v.YresVirtual)/yres, int(fix.SmemLen)/pageBytes)
-	if available < 3 || int(v.Yoffset)%yres != 0 || v.Xoffset != 0 ||
+	inPlace := cfg.Layer == LayerFB1
+	needPages := 3
+	if inPlace {
+		needPages = 1
+	}
+	if available < needPages || int(v.Yoffset)%yres != 0 || v.Xoffset != 0 ||
 		int(v.Yoffset)/yres >= available {
-		return fail(fmt.Errorf("cannot safely select inactive framebuffer pages: pages=%d offset=(%d,%d)",
+		return fail(fmt.Errorf("cannot safely select framebuffer pages: pages=%d offset=(%d,%d)",
 			available, v.Xoffset, v.Yoffset))
 	}
-	// Pick two distinct pages different from the page currently displayed.
+	// fb0 gets two distinct pages different from the page currently displayed.
 	// The kernel does not expose page ownership: the caller must guarantee
-	// exclusive framebuffer access while this backend runs.
+	// exclusive framebuffer access while this backend runs. fb1 has no spare
+	// page and is written where it is displayed.
 	current := int(v.Yoffset) / yres
 	pageIDs := [2]int{(current + 1) % available, (current + 2) % available}
 	pages := 2
+	if inPlace {
+		pageIDs = [2]int{current, current}
+		pages = 1
+	}
 
 	mem, err := syscall.Mmap(fd, 0, int(fix.SmemLen),
 		syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
@@ -258,7 +301,9 @@ func NewFBDisplayController(cfg Config) (*FBDisplayController, error) {
 		vsyncActive:   vsyncOK,
 		fd:            fd,
 		mem:           mem,
-		pix:           unsafe.Slice((*uint16)(unsafe.Pointer(&mem[0])), len(mem)/2),
+		table:         table,
+		inPlace:       inPlace,
+		layer:         cfg.Layer,
 		vinfo:         v,
 		xres:          xres,
 		yres:          yres,
@@ -274,6 +319,13 @@ func NewFBDisplayController(cfg Config) (*FBDisplayController, error) {
 		row:           make([]uint16, xres),
 	}
 	d.frame = baseFrame
+	if inPlace {
+		d.pix32 = unsafe.Slice((*uint32)(unsafe.Pointer(&mem[0])), len(mem)/4)
+		d.savedAt = current * pageBytes
+		d.saved = append([]byte(nil), mem[d.savedAt:d.savedAt+pageBytes]...)
+	} else {
+		d.pix = unsafe.Slice((*uint16)(unsafe.Pointer(&mem[0])), len(mem)/2)
+	}
 
 	d.initMaps()
 	d.initOperationSurface()
@@ -542,10 +594,18 @@ func (d *FBDisplayController) copyPhysical(page int, dm damage) {
 		return
 	}
 	base := page * d.yres * d.stride
+	n := dm.c1 - dm.c0 + 1
 	for y := dm.r0; y <= dm.r1; y++ {
 		from := y*d.xres + dm.c0
 		to := base + y*d.stride + dm.c0
-		copy(d.pix[to:to+dm.c1-dm.c0+1], d.surface[from:from+dm.c1-dm.c0+1])
+		if d.pix32 == nil {
+			copy(d.pix[to:to+n], d.surface[from:from+n])
+			continue
+		}
+		dst := d.pix32[to : to+n]
+		for i, c := range d.surface[from : from+n] {
+			dst[i] = d.table[c]
+		}
 	}
 }
 
@@ -571,6 +631,9 @@ func (d *FBDisplayController) Update() error {
 		d.lastCopy = time.Since(start)
 		d.skipped++
 		return nil
+	}
+	if d.inPlace {
+		return d.updateInPlace(changed, start)
 	}
 	d.pend[0] = d.pend[0].union(changed)
 	d.pend[1] = d.pend[1].union(changed)
@@ -598,6 +661,32 @@ func (d *FBDisplayController) Update() error {
 		d.lastWait = time.Since(w)
 	}
 	d.lastShow = time.Since(panStart)
+	return nil
+}
+
+// updateInPlace writes the changed pixels to the single displayed page, after
+// the vertical blank when VSync is active, which limits tearing.
+func (d *FBDisplayController) updateInPlace(changed damage, start time.Time) error {
+	if d.pagePrimed[0] && changed.empty() {
+		d.lastCopy = time.Since(start)
+		d.skipped++
+		return nil
+	}
+	area := changed
+	if !d.pagePrimed[0] {
+		area = damage{0, d.yres - 1, 0, d.xres - 1}
+	}
+	d.lastWait = 0
+	if d.vsyncActive {
+		w := time.Now()
+		d.waitVSync()
+		d.lastWait = time.Since(w)
+	}
+	copyStart := time.Now()
+	d.copyPhysical(d.pageIDs[0], area)
+	d.pagePrimed[0] = true
+	d.lastCopy = time.Since(copyStart)
+	d.lastShow = time.Since(start)
 	return nil
 }
 
@@ -675,13 +764,14 @@ func (d *FBDisplayController) Stats() Stats {
 // DebugInfo describes the framebuffer geometry and software rotation.
 func (d *FBDisplayController) DebugInfo() string {
 	p := d.presentation
-	return fmt.Sprintf("FB physical=%dx%d virtual=%dx%d stride=%d rotate=%d (%s) canvas=%dx%d viewport=(%d,%d)+%dx%d mode=%s pages=%v renderer=rotated-operations",
-		d.xres, d.yres, d.vinfo.XresVirtual, d.vinfo.YresVirtual, d.stride,
+	return fmt.Sprintf("FB layer=%s physical=%dx%d virtual=%dx%d stride=%d rotate=%d (%s) canvas=%dx%d viewport=(%d,%d)+%dx%d mode=%s pages=%v renderer=rotated-operations",
+		d.layer, d.xres, d.yres, d.vinfo.XresVirtual, d.vinfo.YresVirtual, d.stride,
 		d.rot, d.rotSource, p.width, p.height, p.x, p.y, p.activeW, p.activeH,
 		p.mode, d.pageIDs)
 }
 
-// Close releases /dev/fb0 and restores the initial pan when still owned.
+// Close releases the framebuffer, restoring the initial pan (fb0) or the
+// original content (fb1) when still owned.
 func (d *FBDisplayController) Close() {
 	defer d.closeOSD()
 	if d.fd >= 0 && d.panChanged {
@@ -694,8 +784,11 @@ func (d *FBDisplayController) Close() {
 		}
 	}
 	if d.mem != nil {
+		if d.saved != nil {
+			copy(d.mem[d.savedAt:], d.saved)
+		}
 		_ = syscall.Munmap(d.mem)
-		d.mem, d.pix, d.buf, d.surface = nil, nil, nil, nil
+		d.mem, d.pix, d.pix32, d.saved, d.buf, d.surface = nil, nil, nil, nil, nil, nil
 	}
 	if d.fd > 0 {
 		_ = syscall.Close(d.fd)

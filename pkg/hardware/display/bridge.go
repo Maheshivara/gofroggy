@@ -49,23 +49,21 @@ var bridgeFrameCmd = []byte{'F'}
 
 // NewBridgeDisplayController starts driver_bridge and maps its frame buffer.
 func NewBridgeDisplayController(cfg Config) (*BridgeDisplayController, error) {
-	panelW, panelH := readPanelSize()
+	board, err := loadBoard(cfg)
+	if err != nil {
+		return nil, err
+	}
+	panelW, panelH, _ := resolvePanel(board)
 	var baseFrame frame
+	baseFrame.board = board
 	if err := baseFrame.configure(cfg, panelW, panelH); err != nil {
 		return nil, err
 	}
 	outputW, outputH := baseFrame.presentation.width, baseFrame.presentation.height
 
-	bridgePath := cfg.BridgePath
-	if cfg.BridgePath != "" {
-		if _, err := os.Stat(bridgePath); os.IsNotExist(err) {
-			return nil, err
-		}
-	} else {
-		bridgePath = "./driver_bridge"
-	}
-	if _, err := os.Stat(bridgePath); os.IsNotExist(err) {
-		bridgePath = "/mnt/sdcard/cubegm/driver_bridge"
+	bridgePath, err := resolveBridgePath(cfg, board)
+	if err != nil {
+		return nil, err
 	}
 
 	args := []string{"--size", fmt.Sprintf("%dx%d", outputW, outputH)}
@@ -76,19 +74,9 @@ func NewBridgeDisplayController(cfg Config) (*BridgeDisplayController, error) {
 		args = append(args, "--update-screen")
 	}
 
-	path := cfg.DriverPath
-	if path == "" {
-		var pathErr error
-		path, pathErr = getDriverPath()
-		if pathErr != nil {
-			path = "/usr/lib/driver.so"
-		}
-		if _, err := os.Stat(path); err != nil {
-			path = "/mnt/sdcard/cubegm/driver_sf3000.so"
-		}
-	}
-
-	if cfg.DriverPath != "" {
+	// Tell the helper which driver to load whenever one was found (or asked
+	// for), so a driver kept next to the device tree is used too.
+	if path := resolveDriverPath(cfg, board); cfg.DriverPath != "" || exists(path) {
 		args = append(args, "--driver", path)
 	}
 	cmd := exec.Command(bridgePath, args...)

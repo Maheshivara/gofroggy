@@ -71,10 +71,21 @@ var _ DisplayController = (*DirectDisplayController)(nil)
 // NewDirectDisplayController loads the driver and allocates its buffers.
 // Only available in cgo builds.
 func NewDirectDisplayController(cfg Config) (*DirectDisplayController, error) {
-	panelW, panelH := C.int(854), C.int(480)
+	board, err := loadBoard(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// dd_fb_open keeps /dev/fb0 open for vsync and reports its size when it
+	// can; the device tree, when it describes the panel, takes precedence.
+	panelW, panelH := C.int(fallbackPanelW), C.int(fallbackPanelH)
 	C.dd_fb_open(&panelW, &panelH)
+	if w, h, ok := boardPanel(board); ok {
+		panelW, panelH = C.int(w), C.int(h)
+	}
 
 	var baseFrame frame
+	baseFrame.board = board
 	if err := baseFrame.configure(cfg, int(panelW), int(panelH)); err != nil {
 		C.dd_fb_close()
 		return nil, err
@@ -112,17 +123,7 @@ func NewDirectDisplayController(cfg Config) (*DirectDisplayController, error) {
 		runtime.LockOSThread()
 		defer close(d.quit)
 
-		path := cfg.DriverPath
-		if path == "" {
-			var pathErr error
-			path, pathErr = getDriverPath()
-			if pathErr != nil {
-				path = "/usr/lib/driver.so"
-			}
-			if _, err := os.Stat(path); err != nil {
-				path = "/mnt/sdcard/cubegm/driver_sf3000.so"
-			}
-		}
+		path := resolveDriverPath(cfg, board)
 		cpath := C.CString(path)
 		rc := C.dd_load(cpath)
 		C.dd_free(unsafe.Pointer(cpath))
