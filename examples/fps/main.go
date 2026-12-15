@@ -1,9 +1,10 @@
+// fps shows a bar bouncing across the screen with the frame rate and the
+// display timings, to check how fast the display path is.
 package main
 
 import (
 	"fmt"
 	"os"
-	"runtime/debug"
 	"time"
 
 	"github.com/Maheshivara/gofroggy/pkg/gfx"
@@ -12,227 +13,117 @@ import (
 	"github.com/Maheshivara/gofroggy/pkg/hardware/display"
 	"github.com/Maheshivara/gofroggy/pkg/hardware/input"
 	"github.com/Maheshivara/gofroggy/pkg/hardware/input/mapping"
+	"github.com/Maheshivara/gofroggy/pkg/scene"
 )
 
 const (
-	ColorBlack  uint16 = 0x0000
-	ColorWhite  uint16 = 0xFFFF
-	ColorGreen  uint16 = 0x07E0
-	ColorCyan   uint16 = 0x07FF
-	ColorYellow uint16 = 0xFFE0
-	ColorRed    uint16 = 0xF800
+	colorWhite uint16 = 0xFFFF
+	colorGreen uint16 = 0x07E0
+	colorCyan  uint16 = 0x07FF
+	colorRed   uint16 = 0xF800
+
+	barWidth      = 20
+	barSpeed      = 240.0 // logical pixels per second
+	logEveryFrame = 60
 )
 
-var logFile *os.File
+type fpsScene struct {
+	scene.Base
+	mgr  *scene.SceneManager
+	font *text.Font
 
-func logMsg(msg string) {
-	if logFile != nil {
-		timestamp := time.Now().Format("15:04:05")
-		logStr := fmt.Sprintf("[%s] %s\n", timestamp, msg)
-		_, err := logFile.WriteString(logStr)
-		if err != nil {
-			panic(err)
-		}
-		err = logFile.Sync()
-		if err != nil {
-			panic(err)
-		}
-	}
-	fmt.Println(msg)
+	barX, barDir float64
+
+	fps    float64
+	frames int
+	timer  float64
+
+	drawTime time.Duration
 }
 
-type Application struct {
-	Display display.DisplayController
-	Input   *input.InputController
-	Drawer  *gfx.Drawer
-	Font    *text.Font
-	Running bool
+func (s *fpsScene) Init(mgr *scene.SceneManager) error {
+	s.mgr = mgr
+	s.barDir = 1
 
-	BarX     float64
-	BarSpeed float64
-
-	FPS        float64
-	frameCount int
-	fpsTimer   float64
-
-	lastDraw time.Duration
-}
-
-func (app *Application) Init(cfg display.Config) error {
-	logMsg("Init: Starting DisplayController initialization...")
-	disp, err := display.NewDisplayController(cfg)
+	d := mgr.Drawer()
+	font, err := d.LoadFont("", 20)
 	if err != nil {
-		return fmt.Errorf("NewDisplayController failed: %w", err)
+		return err
 	}
-	app.Display = disp
-	st := disp.Stats()
-	lw, lh := disp.LogicalSize()
-	logMsg(fmt.Sprintf("Display: backend=%s render=%dx%d logical=%dx%d vsync requested=%v active=%v",
-		st.Backend, disp.Width(), disp.Height(), lw, lh, cfg.VSync, st.VSyncActive))
+	s.font = font
 
-	logMsg("Init: Starting InputController initialization...")
-	inputCtrl, err := input.NewInputController(nil)
-	if err != nil {
-		return fmt.Errorf("NewInputController failed: %w", err)
-	}
-	app.Input = inputCtrl
-	app.Font, _ = text.LoadFont("", 20)
-	_, sy := disp.Scale()
-	app.Font.SetScale(sy)
-
-	app.Drawer = gfx.NewDrawer(app.Display)
-
-	app.BarSpeed = 240.0
-
-	app.Running = true
+	st := d.DisplayController.Stats()
+	lw, lh := d.DisplayController.LogicalSize()
+	mgr.Logf("display: backend=%s render=%dx%d logical=%dx%d vsync=%v",
+		st.Backend, d.DisplayController.Width(), d.DisplayController.Height(), lw, lh, st.VSyncActive)
 	return nil
 }
 
-func (app *Application) Update(dt float64) {
-	app.Input.Update()
-
-	if app.Input.IsPressed(mapping.SELECT) && app.Input.IsPressed(mapping.START) {
-		logMsg("Update: SELECT + START pressed. Exiting...")
-		app.Running = false
-		return
+func (s *fpsScene) Update(dt float64, _ *input.InputController) error {
+	s.frames++
+	s.timer += dt
+	if s.timer >= 1 {
+		s.fps = float64(s.frames) / s.timer
+		s.frames, s.timer = 0, 0
 	}
 
-	if app.Input.IsPressed(mapping.L1) && app.Input.IsPressed(mapping.R1) {
-		logMsg("Update: L1 + R1 pressed. Triggering async screenshot...")
-		app.Display.SaveScreenshotAsync("/mnt/sdcard/screenshots")
-		logMsg("Screenshot queued successfully to /mnt/sdcard/screenshots")
+	w, _ := s.mgr.Drawer().DisplayController.LogicalSize()
+	maxX := float64(w - barWidth)
+	s.barX += s.barDir * barSpeed * dt
+	if s.barX >= maxX || s.barX <= 0 {
+		s.barX = min(max(s.barX, 0), maxX)
+		s.barDir = -s.barDir
 	}
-
-	app.frameCount++
-	app.fpsTimer += dt
-	if app.fpsTimer >= 1.0 {
-		app.FPS = float64(app.frameCount) / app.fpsTimer
-		app.frameCount = 0
-		app.fpsTimer = 0.0
-	}
-
-	logicalW, _ := app.Display.LogicalSize()
-
-	app.BarX += app.BarSpeed * dt
-	if app.BarX >= float64(logicalW-20) {
-		app.BarX = float64(logicalW - 20)
-		app.BarSpeed = -app.BarSpeed
-	} else if app.BarX <= 0 {
-		app.BarX = 0
-		app.BarSpeed = -app.BarSpeed
-	}
+	return nil
 }
 
-func (app *Application) Draw() {
-	if app.frameCount%60 == 0 {
-		st := app.Display.Stats()
-		logMsg(fmt.Sprintf("draw=%v copy=%v wait=%v show=%v fps=%.1f",
-			app.lastDraw, st.Copy, st.Wait, st.Show, app.FPS))
-	}
-	drawStart := time.Now()
-	app.Display.Clear(ColorBlack)
+func (s *fpsScene) Draw(d *gfx.Drawer) {
+	start := time.Now()
+	w, h := d.DisplayController.LogicalSize()
 
-	screenWidth, screenHeight := app.Display.LogicalSize()
-
-	barXInt := int(app.BarX)
-	app.Drawer.Primitives.DrawRectangle(
-		primitives.Rectangle{
-			Origin: primitives.Point{X: barXInt, Y: 40},
-			Width:  20,
-			Height: screenHeight - 80,
-		},
-		primitives.DrawConfig{
-			Color:     ColorCyan,
-			FillColor: ColorCyan,
-			IsFilled:  true,
-		},
+	d.Primitives.DrawRectangle(
+		primitives.Rectangle{Origin: primitives.Point{X: int(s.barX), Y: 40}, Width: barWidth, Height: h - 80},
+		primitives.DrawConfig{Color: colorCyan, FillColor: colorCyan, IsFilled: true},
 	)
 
-	ascent, _ := app.Font.GetMetrics()
-
-	fpsStr := fmt.Sprintf("FPS: %.1f", app.FPS)
-	fpsColor := ColorGreen
-	if app.FPS < 30 {
-		fpsColor = ColorRed
+	ascent, _ := s.font.GetMetrics()
+	color := colorGreen
+	if s.fps < 30 {
+		color = colorRed
 	}
-	app.Drawer.Text.DrawText(app.Font, fpsStr, 10, 10+ascent, fpsColor)
+	d.Text.DrawText(s.font, fmt.Sprintf("FPS: %.1f", s.fps), 10, 10+ascent, color)
 
-	hudText := "SEL+START: EXIT"
-	hudW, _ := app.Font.MeasureText(hudText)
-	app.Drawer.Text.DrawText(app.Font, hudText, (screenWidth-hudW)/2, screenHeight-10, ColorWhite)
+	hint := "SELECT+START: EXIT"
+	hintW, _ := s.font.MeasureText(hint)
+	d.Text.DrawText(s.font, hint, (w-hintW)/2, h-10, colorWhite)
 
-	app.lastDraw = time.Since(drawStart)
-
-	err := app.Display.Update()
-	if err != nil {
-		logMsg("ERROR: fail to update display")
-		app.Running = false
+	if s.frames == 0 {
+		st := d.DisplayController.Stats()
+		s.mgr.Logf("draw=%v copy=%v wait=%v show=%v fps=%.1f", s.drawTime, st.Copy, st.Wait, st.Show, s.fps)
 	}
+	s.drawTime = time.Since(start)
 }
 
-func (app *Application) Run() {
-	logMsg("Run: Entering main loop...")
-
-	ticker := time.NewTicker(time.Second / 60)
-	defer ticker.Stop()
-
-	lastTime := time.Now()
-
-	for app.Running {
-		now := time.Now()
-		dt := now.Sub(lastTime).Seconds()
-		lastTime = now
-
-		app.Update(dt)
-		app.Draw()
-
-		<-ticker.C
-	}
-}
+// backend is set at build time to compare backends:
+// go build -ldflags "-X main.backend=drive" (needs cgo).
+var backend = "auto"
 
 func main() {
-
-	cfg := display.Config{
-		Backend:         display.BackendAuto,
-		HideSystemOSD:   true,
-		TrackDrawDamage: true,
-	}
-
-	var err error
-	logFile, err = os.OpenFile("/mnt/sdcard/test.log", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666)
+	be, err := display.ParseBackend(backend)
 	if err != nil {
-		fmt.Printf("Failed to open log file: %v\n", err)
-	} else {
-		defer func() {
-			err := logFile.Close()
-			if err != nil {
-				panic(err)
-			}
-		}()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-
-	logMsg("=== FPS Test starting ===")
-
-	defer func() {
-		if r := recover(); r != nil {
-			logMsg(fmt.Sprintf("CRASH PANIC DETECTED: %v", r))
-			logMsg(string(debug.Stack()))
-		}
-	}()
-
-	app := &Application{}
-	if err := app.Init(cfg); err != nil {
-		logMsg(fmt.Sprintf("Main ERROR: Init failed: %v", err))
-		return
+	opts := scene.Options{
+		Display: display.Config{Backend: be, HideSystemOSD: true, TrackDrawDamage: true},
+		Screenshot: scene.Screenshot{
+			Dir:     "/mnt/sdcard/screenshots",
+			Buttons: []mapping.InputButton{mapping.L1, mapping.R1},
+		},
+		LogPath: "/mnt/sdcard/test.log",
 	}
-	defer app.Display.Close()
-	defer func() {
-		err := app.Input.Close()
-		if err != nil {
-			panic(err)
-		}
-	}()
-
-	app.Run()
-	logMsg("=== Application finished gracefully ===")
+	if err := scene.Run(opts, &fpsScene{}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

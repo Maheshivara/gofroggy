@@ -87,8 +87,10 @@ func (p *Animator) Reset() {
 	p.index, p.dir, p.elapsed, p.done = 0, 1, 0, false
 }
 
-// Pause stops time; Resume continues.
-func (p *Animator) Pause()  { p.paused = true }
+// Pause stops time.
+func (p *Animator) Pause() { p.paused = true }
+
+// Resume continues after Pause.
 func (p *Animator) Resume() { p.paused = false }
 
 // Done reports whether a LoopOnce animation reached its end.

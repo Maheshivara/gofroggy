@@ -1,3 +1,5 @@
+// Package mapping defines the device buttons, the raw button bits and the
+// mapping between them.
 package mapping
 
 // InputMappingBuilder builds an InputMapping with chained WithBtn calls.

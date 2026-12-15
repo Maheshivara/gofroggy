@@ -27,7 +27,7 @@ type SpriteDrawer struct {
 	cols []int // scratch for DrawScaled
 }
 
-// NewDrawer returns a drawer that draws on dc.
+// NewSpriteDrawer returns a drawer that draws on dc.
 func NewSpriteDrawer(dc display.DisplayController) *SpriteDrawer {
 	return &SpriteDrawer{dc: dc}
 }

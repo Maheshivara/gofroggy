@@ -1,16 +1,4 @@
 services:
-  bridge-builder:
-    build:
-      dockerfile: docker/Dockerfile
-      context: .
-    env_file:
-      - .env
-    volumes:
-      - ./out:/gofroggy/out
-    working_dir: "/gofroggy/bridge"
-    user: "${MY_UID}:${MY_GID}"
-    command: ["/opt/mipsel-buildroot-linux-gnu_sdk-buildroot/bin/mips-mti-linux-gnu-gcc", "-O2", "-o", "/gofroggy/out/driver_bridge", "driver_bridge.c", -ldl]
-
   pure-go-builder:
     build:
       dockerfile: docker/Dockerfile
@@ -18,7 +6,7 @@ services:
     env_file:
       - .env
     environment:
-      - CGO=0
+      - CGO_ENABLED=0
       - GOOS=linux
       - GOARCH=mipsle
       - GOMIPS=hardfloat
@@ -45,4 +33,4 @@ services:
     volumes:
       - ./out:/gofroggy/out
     user: "${MY_UID}:${MY_GID}"
-    command: [ "go", "build", "-C", "/gofroggy/examples/fps", "-o", /gofroggy/out/fps_direct]
+    command: [ "go", "build", "-C", "/gofroggy/examples/fps", "-ldflags", "-X main.backend=drive", "-o", /gofroggy/out/fps_drive]

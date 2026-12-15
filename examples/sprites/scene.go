@@ -41,6 +41,7 @@ var entries = []struct {
 // SpriteDemo is a scene that owns its sprites: it loads them in Init, advances
 // the animation in Update, draws it in Draw and drops it in Destroy.
 type SpriteDemo struct {
+	scene.Base
 	files         embed.FS
 	width, height int
 
@@ -53,11 +54,14 @@ type SpriteDemo struct {
 	prepared bool
 }
 
-func NewSpriteDemo(files embed.FS, screenW, screenH int) *SpriteDemo {
-	return &SpriteDemo{files: files, width: screenW, height: screenH, scale: 2}
+func NewSpriteDemo(files embed.FS) *SpriteDemo {
+	return &SpriteDemo{files: files, scale: 2}
 }
 
 func (s *SpriteDemo) Init(mgr *scene.SceneManager) error {
+	d := mgr.Drawer()
+	s.width, s.height = d.DisplayController.LogicalSize()
+
 	anims := make([]*sprite.Animation, len(entries))
 
 	for i, e := range entries {
@@ -82,11 +86,16 @@ func (s *SpriteDemo) Init(mgr *scene.SceneManager) error {
 
 	s.anims = anims
 	s.animator = sprite.NewAnimator(anims[0])
-	s.font, _ = text.LoadFont("", 20)
+
+	font, err := d.LoadFont("", 20)
+	if err != nil {
+		return err
+	}
+	s.font = font
 	return nil
 }
 
-func (s *SpriteDemo) Update(dt float64, in *input.InputController) error {
+func (s *SpriteDemo) Update(dt float64, _ *input.InputController) error {
 	s.animator.Update(time.Duration(dt * float64(time.Second)))
 
 	if s.animator.Done() {

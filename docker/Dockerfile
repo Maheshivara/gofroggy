@@ -30,10 +30,8 @@ RUN sed -i 's/\r$//' /usr/local/bin/mips-gcc && chmod 755 /usr/local/bin/mips-gc
 
 WORKDIR /gofroggy
 
-COPY ./bridge/driver_bridge.c /gofroggy/bridge/driver_bridge.c
 COPY ./go.* /gofroggy/
 RUN go mod download
 
 COPY ./pkg /gofroggy/pkg
 COPY ./examples /gofroggy/examples
-COPY ./bridge /gofroggy/bridge
