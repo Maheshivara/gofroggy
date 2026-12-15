@@ -1,3 +1,4 @@
+// Package utils has small color helpers shared by the drawing packages.
 package utils
 
 // BlendRGB565 blends srcColor over dstColor with the given alpha (0 gives

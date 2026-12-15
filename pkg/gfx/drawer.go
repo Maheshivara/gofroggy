@@ -1,3 +1,4 @@
+// Package gfx groups the drawing helpers: shapes, text and sprites.
 package gfx
 
 import (
@@ -33,4 +34,15 @@ func NewDrawer(d display.DisplayController) *Drawer {
 		Sprite:            spriteDrawer,
 		DisplayController: d,
 	}
+}
+
+// LoadFont loads the font at path (empty for the built-in one) at size
+// logical pixels, already scaled to the display's render resolution. Like
+// text.LoadFont it never returns a nil font: when the file cannot be loaded the
+// error comes with a usable built-in font.
+func (d *Drawer) LoadFont(path string, size float64) (*text.Font, error) {
+	f, err := text.LoadFont(path, size)
+	_, sy := d.DisplayController.Scale()
+	f.SetScale(sy)
+	return f, err
 }

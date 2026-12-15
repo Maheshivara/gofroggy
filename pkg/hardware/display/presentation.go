@@ -2,8 +2,9 @@ package display
 
 import "fmt"
 
-// presentation maps RGB565 drawing pixels onto the device-sized source image.
-// Coordinates are resolved once, so partial updates never divide per pixel.
+// presentation places the render inside the panel: it is centered, fitted or
+// stretched, and the coordinates of every panel column and row are worked out
+// once so that partial updates never divide per pixel.
 type presentation struct {
 	mode             ScalingMode
 	width, height    int
@@ -12,9 +13,10 @@ type presentation struct {
 	centered         bool
 	scaled           bool
 	color            uint16
-	xmap, ymap       []int // output position -> source pixel, -1 for background
+	xmap, ymap       []int // panel column or row -> render column or row, -1 on a bar
 }
 
+// newPresentation places a sw x sh render in a panelW x panelH panel.
 func newPresentation(cfg Config, sw, sh, panelW, panelH int) presentation {
 	p := presentation{width: panelW, height: panelH, color: cfg.BackgroundColor, mode: cfg.Scaling}
 	p.activeW, p.activeH = panelW, panelH
@@ -22,7 +24,7 @@ func newPresentation(cfg Config, sw, sh, panelW, panelH int) presentation {
 	case ScalingCenter:
 		p.activeW, p.activeH = sw, sh
 	case ScalingFit:
-		// Use integer arithmetic to avoid aspect-ratio rounding drift.
+		// Integer arithmetic keeps the aspect ratio free of rounding drift.
 		if int64(sw)*int64(panelH) > int64(sh)*int64(panelW) {
 			p.activeH = max(1, int(int64(panelW)*int64(sh)/int64(sw)))
 		} else {
@@ -50,8 +52,8 @@ func newPresentation(cfg Config, sw, sh, panelW, panelH int) presentation {
 	return p
 }
 
-// compose copies only pixels affected by damage, applying nearest-neighbor fit.
-// The first update initializes the background, if any.
+// compose copies the damaged part of src (sw x sh) into dst, the panel-sized
+// image, with nearest-neighbor scaling. The first call also paints the bars.
 func (p presentation) compose(dst, src []uint16, sw, sh int, dm damage, first bool) (damage, error) {
 	if len(src) != sw*sh || len(dst) != p.width*p.height {
 		return noDamage, fmt.Errorf("invalid presentation buffers: source %d/%d, output %d/%d", len(src), sw*sh, len(dst), p.width*p.height)
@@ -78,7 +80,7 @@ func (p presentation) compose(dst, src []uint16, sw, sh int, dm damage, first bo
 		return damage{dm.r0 + p.y, dm.r1 + p.y, dm.c0 + p.x, dm.c1 + p.x}, nil
 	}
 
-	// Inverse maps bound the changed destination region without repainting bars.
+	// Bound the changed destination region without repainting bars.
 	x0, x1 := p.width, -1
 	for x, sx := range p.xmap {
 		if sx >= dm.c0 && sx <= dm.c1 {
@@ -109,46 +111,7 @@ func (p presentation) compose(dst, src []uint16, sw, sh int, dm damage, first bo
 	return damage{y0, y1, x0, x1}, nil
 }
 
+// native reports whether a w x h render is the panel itself.
 func (p presentation) native(w, h int) bool {
 	return !p.centered && !p.scaled && w == p.width && h == p.height
-}
-
-func (f *frame) configure(cfg Config, panelW, panelH int) error {
-	w, h, err := resolveSize(cfg, panelW, panelH)
-	if err != nil {
-		return err
-	}
-	f.w, f.h = w, h
-	f.lw, f.lh = resolveLogicalSize(cfg, w, h, panelW, panelH)
-	f.presentation = newPresentation(cfg, w, h, panelW, panelH)
-	f.buf = make([]uint16, w*h)
-	f.trackDrawDamage = cfg.TrackDrawDamage
-	f.dirty = f.fullDamage()
-	return nil
-}
-
-// changed returns net pixel changes when raw buffers are accessible.
-// Draw-helper dirty marks are authoritative only before Buffer() is exposed.
-func (f *frame) changed(check bool) damage {
-	if !check {
-		f.dirty = noDamage
-		f.exposurePending = false
-		return f.fullDamage()
-	}
-	if !f.trackDrawDamage {
-		return f.diff()
-	}
-	if f.exposed || f.forceCompare {
-		result := f.diff()
-		if f.exposurePending {
-			// The first Buffer() snapshot can occur after helper writes.
-			result = result.union(f.dirty)
-		}
-		f.exposurePending = false
-		f.dirty = noDamage
-		return result
-	}
-	result := f.dirty
-	f.dirty = noDamage
-	return result
 }

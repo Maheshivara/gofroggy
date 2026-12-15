@@ -1,3 +1,5 @@
+// Package text draws text with the built-in 8x8 font or with TrueType and
+// OpenType fonts.
 package text
 
 // Adapted from https://github.com/dhepper/font8x8 sets

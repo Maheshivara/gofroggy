@@ -22,7 +22,7 @@ type InputMapping struct {
 }
 
 // DefaultInputMapping is the standard button layout of the device.
-var DefaultInputMapping *InputMapping = &InputMapping{
+var DefaultInputMapping = &InputMapping{
 	BtnSelect: ONE,
 	BtnStart:  FOUR,
 	BtnUp:     FIVE,
@@ -40,23 +40,23 @@ var DefaultInputMapping *InputMapping = &InputMapping{
 }
 
 // GetButtonMap returns the mapping as a map from button to bit.
-func (i *InputMapping) GetButtonMap() map[InputButton]InputButtonMask {
+func (m *InputMapping) GetButtonMap() map[InputButton]InputButtonMask {
 	btnMap := make(map[InputButton]InputButtonMask, 14)
 
-	btnMap[SELECT] = i.BtnSelect
-	btnMap[START] = i.BtnStart
-	btnMap[UP] = i.BtnUp
-	btnMap[RIGHT] = i.BtnRight
-	btnMap[DOWN] = i.BtnDown
-	btnMap[LEFT] = i.BtnLeft
-	btnMap[L2] = i.BtnL2
-	btnMap[R2] = i.BtnR2
-	btnMap[L1] = i.BtnL1
-	btnMap[R1] = i.BtnR1
-	btnMap[X] = i.BtnX
-	btnMap[A] = i.BtnA
-	btnMap[B] = i.BtnB
-	btnMap[Y] = i.BtnY
+	btnMap[SELECT] = m.BtnSelect
+	btnMap[START] = m.BtnStart
+	btnMap[UP] = m.BtnUp
+	btnMap[RIGHT] = m.BtnRight
+	btnMap[DOWN] = m.BtnDown
+	btnMap[LEFT] = m.BtnLeft
+	btnMap[L2] = m.BtnL2
+	btnMap[R2] = m.BtnR2
+	btnMap[L1] = m.BtnL1
+	btnMap[R1] = m.BtnR1
+	btnMap[X] = m.BtnX
+	btnMap[A] = m.BtnA
+	btnMap[B] = m.BtnB
+	btnMap[Y] = m.BtnY
 
 	return btnMap
 }

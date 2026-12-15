@@ -43,3 +43,27 @@ const (
 	FIFTEEN  InputButtonMask = 1 << 14
 	SIXTEEN  InputButtonMask = 1 << 15
 )
+
+// ButtonCount is the number of device buttons.
+const ButtonCount = int(Y) + 1
+
+var buttonNames = [ButtonCount]string{
+	"SELECT", "START", "UP", "RIGHT", "DOWN", "LEFT", "L2", "R2", "L1", "R1", "X", "A", "B", "Y",
+}
+
+// String returns the button name as printed on the device.
+func (b InputButton) String() string {
+	if int(b) < ButtonCount {
+		return buttonNames[b]
+	}
+	return "UNKNOWN"
+}
+
+// Buttons returns every device button in declaration order.
+func Buttons() []InputButton {
+	all := make([]InputButton, ButtonCount)
+	for i := range all {
+		all[i] = InputButton(i)
+	}
+	return all
+}

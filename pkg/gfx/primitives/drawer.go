@@ -1,3 +1,4 @@
+// Package primitives draws lines, rectangles, polygons and ellipses.
 package primitives
 
 import (

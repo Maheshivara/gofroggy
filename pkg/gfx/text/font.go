@@ -113,10 +113,16 @@ func loadParsed(path string) (*font.Font, error) {
 	return f, nil
 }
 
-// LoadFont loads a TTF or OTF file at the given logical size. If that fails it
-// returns a Font that uses the bitmap font. The parsed file is kept, so loading
-// the same path again at another size is cheap.
+// LoadFont loads a TTF or OTF file at the given logical size; an empty path
+// gives the built-in 8x8 bitmap font. If a file cannot be loaded the error is
+// returned together with a Font that uses the bitmap font, so the result is
+// never nil. The parsed file is kept, so loading the same path again at
+// another size is cheap.
 func LoadFont(path string, size float64) (*Font, error) {
+	if path == "" {
+		return &Font{size: size, scale: 1}, nil
+	}
+
 	loadedFont, err := loadParsed(path)
 	if err != nil {
 		return &Font{face: nil, size: size, scale: 1}, err
@@ -132,7 +138,7 @@ func LoadFont(path string, size float64) (*Font, error) {
 	}, nil
 }
 
-// Warmup string.
+// ASCII is every printable ASCII character, a good argument for Warmup.
 const ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
 // Warmup shapes str and rasterizes its glyphs now, so the first DrawText that

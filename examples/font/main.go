@@ -1,348 +1,159 @@
+// font shows sample text in the built-in font and in every TTF or OTF font
+// found in the font folder; LEFT and RIGHT change the font.
 package main
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
-	"time"
 
 	"github.com/Maheshivara/gofroggy/pkg/gfx"
 	"github.com/Maheshivara/gofroggy/pkg/gfx/text"
 	"github.com/Maheshivara/gofroggy/pkg/hardware/display"
-	"github.com/Maheshivara/gofroggy/pkg/hardware/input"
 	"github.com/Maheshivara/gofroggy/pkg/hardware/input/mapping"
+	"github.com/Maheshivara/gofroggy/pkg/scene"
 )
 
 const (
-	FontDir = "/mnt/sdcard/frogui/fonts"
+	fontDir  = "/mnt/sdcard/frogui/fonts"
+	fontSize = 20
 
-	FontSize = 20
+	colorRed    uint16 = 0xF800
+	colorGreen  uint16 = 0x07E0
+	colorBlue   uint16 = 0x001F
+	colorYellow uint16 = 0xFFE0
+	colorCyan   uint16 = 0x07FF
+	colorGray   uint16 = 0x7BEF
+	colorWhite  uint16 = 0xFFFF
 
-	ColorBlack  uint16 = 0x0000
-	ColorRed    uint16 = 0xF800
-	ColorGreen  uint16 = 0x07E0
-	ColorBlue   uint16 = 0x001F
-	ColorYellow uint16 = 0xFFE0
-	ColorCyan   uint16 = 0x07FF
-	ColorGray   uint16 = 0x7BEF
-	ColorWhite  uint16 = 0xFFFF
+	sideMargin   = 20
+	verticalEdge = 10
 )
 
-var displayConfig = display.Config{
-	Backend:      display.BackendAuto,
-	VSync:        false,
-	UpdateScreen: false,
+type fontFile struct {
+	name string
+	path string // empty is the built-in font
 }
 
-var logFile *os.File
-
-func logMsg(msg string) {
-	if logFile != nil {
-		timestamp := time.Now().Format("15:04:05")
-		logStr := fmt.Sprintf("[%s] %s\n", timestamp, msg)
-		_, err := logFile.WriteString(logStr)
-		if err != nil {
-			panic(err)
-		}
-		err = logFile.Sync()
-		if err != nil {
-			panic(err)
-		}
-	}
-	fmt.Println(msg)
+// samples are the lines drawn with each font.
+var samples = []struct {
+	text  string
+	color uint16
+}{
+	{"ABCDEFGHIJKLMNOPQRSTUVWXYZ", colorWhite},
+	{"abcdefghijklmnopqrstuvwxyz", colorBlue},
+	{"0123456789", colorYellow},
+	{`!@#$%^&*()_+-=[]{}\|;:'",.<>/?` + "`~", colorCyan},
+	{"مرحبا بك في إطار العمل", colorYellow},
+	{"こんにちは 世界 漢字 測試", colorCyan},
 }
 
-type LazyFontItem struct {
-	Name string
-	Path string
+type fontScene struct {
+	scene.Base
+	mgr   *scene.SceneManager
+	files []fontFile
+	index int
+	cache map[string]*text.Font
 }
 
-type Application struct {
-	Display     display.DisplayController
-	Input       *input.InputController
-	Drawer      *gfx.Drawer
-	FontPaths   []LazyFontItem
-	FontIndex   int
-	FontCache   map[string]*text.Font
-	CurrentFont *text.Font
-	Running     bool
+func (s *fontScene) Init(mgr *scene.SceneManager) error {
+	s.mgr = mgr
+	s.cache = make(map[string]*text.Font)
+	s.files = []fontFile{{name: "Built-in Basic (8x8)"}}
 
-	prevLeft  bool
-	prevRight bool
-	prevL1R1  bool
-
-	dirty bool
-}
-
-func scanFontPaths() []LazyFontItem {
-	var items []LazyFontItem
-
-	items = append(items, LazyFontItem{
-		Name: "Built-in Basic (8x8)",
-		Path: "",
-	})
-
-	entries, err := os.ReadDir(FontDir)
+	entries, err := os.ReadDir(fontDir)
 	if err != nil {
-		logMsg(fmt.Sprintf("scanFontPaths WARNING: Could not read %s: %v", FontDir, err))
-		return items
+		mgr.Logf("fonts: cannot read %s: %v", fontDir, err)
 	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext == ".ttf" || ext == ".otf" {
-			fullPath := filepath.Join(FontDir, entry.Name())
-			items = append(items, LazyFontItem{
-				Name: entry.Name(),
-				Path: fullPath,
-			})
-			logMsg(fmt.Sprintf("Discovered Font Path: %s", entry.Name()))
+	for _, e := range entries {
+		if ext := strings.ToLower(filepath.Ext(e.Name())); !e.IsDir() && (ext == ".ttf" || ext == ".otf") {
+			s.files = append(s.files, fontFile{name: e.Name(), path: filepath.Join(fontDir, e.Name())})
+			mgr.Logf("fonts: found %s", e.Name())
 		}
 	}
-
-	return items
+	_, err = s.font()
+	return err
 }
 
-func (app *Application) loadSelectedFont() {
-	item := app.FontPaths[app.FontIndex]
+// font returns the selected font, loading it on first use.
+func (s *fontScene) font() (*text.Font, error) {
+	f := s.files[s.index]
+	if cached, ok := s.cache[f.path]; ok {
+		return cached, nil
+	}
+	s.mgr.Logf("fonts: loading [%d/%d] %s", s.index+1, len(s.files), f.name)
+	loaded, err := s.mgr.Drawer().LoadFont(f.path, fontSize)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", f.name, err)
+	}
+	s.cache[f.path] = loaded
+	return loaded, nil
+}
 
-	if cachedFont, exists := app.FontCache[item.Path]; exists {
-		app.CurrentFont = cachedFont
+func (s *fontScene) HandleInput(btn mapping.InputButton, pressed bool) bool {
+	if !pressed {
+		return false
+	}
+	switch btn {
+	case mapping.LEFT:
+		s.index = (s.index - 1 + len(s.files)) % len(s.files)
+	case mapping.RIGHT:
+		s.index = (s.index + 1) % len(s.files)
+	default:
+		return false
+	}
+	if _, err := s.font(); err != nil {
+		// Fall back to the built-in font and forget the broken one.
+		s.mgr.Logf("%v", err)
+		s.files = append(s.files[:s.index], s.files[s.index+1:]...)
+		s.index = 0
+	}
+	return true
+}
+
+func (s *fontScene) Draw(d *gfx.Drawer) {
+	font, err := s.font()
+	if err != nil {
 		return
 	}
+	w, h := d.DisplayController.LogicalSize()
+	ascent, descent := font.GetMetrics()
+	lineH := ascent + descent
+	gap := max(lineH/5, 2)
 
-	logMsg(fmt.Sprintf("Loading Font [%d/%d]: %s", app.FontIndex+1, len(app.FontPaths), item.Name))
-	loaded, _ := text.LoadFont(item.Path, FontSize)
-
-	_, sy := app.Display.Scale()
-	loaded.SetScale(sy)
-
-	app.FontCache[item.Path] = loaded
-	app.CurrentFont = loaded
-}
-
-func (app *Application) Init() error {
-	logMsg("Init: Starting DisplayController initialization...")
-
-	disp, err := display.NewDisplayController(displayConfig)
-	if err != nil {
-		logMsg(fmt.Sprintf("Init ERROR: NewDisplayController failed: %v", err))
-		return err
-	}
-	app.Display = disp
-
-	st := disp.Stats()
-	lw, lh := disp.LogicalSize()
-	logMsg(fmt.Sprintf("Display: backend=%s render=%dx%d logical=%dx%d",
-		st.Backend, disp.Width(), disp.Height(), lw, lh))
-
-	logMsg("Init: Starting InputController initialization...")
-	inputCtrl, err := input.NewInputController(nil)
-	if err != nil {
-		logMsg(fmt.Sprintf("Init ERROR: NewInputController failed: %v", err))
-		return err
-	}
-	app.Input = inputCtrl
-
-	app.Drawer = gfx.NewDrawer(app.Display)
-
-	app.FontCache = make(map[string]*text.Font)
-	app.FontPaths = scanFontPaths()
-	app.FontIndex = 0
-
-	app.loadSelectedFont()
-
-	app.Running = true
-	app.dirty = true
-
-	return nil
-}
-
-func (app *Application) Update() {
-	app.Input.Update()
-
-	if app.Input.IsPressed(mapping.SELECT) && app.Input.IsPressed(mapping.START) {
-		logMsg("Update: SELECT + START pressed. Exiting...")
-		app.Running = false
-		return
+	centered := func(str string, top int, color uint16) {
+		sw, _ := font.MeasureText(str)
+		d.Text.DrawText(font, str, max((w-sw)/2, sideMargin), top+ascent, color)
 	}
 
-	currL1R1 := app.Input.IsPressed(mapping.L1) && app.Input.IsPressed(mapping.R1)
-	if currL1R1 && !app.prevL1R1 {
-		logMsg("Update: L1 + R1 pressed. Triggering async screenshot...")
-		app.Display.SaveScreenshotAsync("/mnt/sdcard/screenshots")
-		logMsg("Screenshot queued successfully to /mnt/sdcard/screenshots")
-	}
-	app.prevL1R1 = currL1R1
+	y := verticalEdge
+	centered("FONT TEST", y, colorWhite)
+	y += lineH + gap
+	centered(fmt.Sprintf("[%d/%d] %s", s.index+1, len(s.files), s.files[s.index].name), y, colorGreen)
+	y += lineH + gap + 2
 
-	currLeft := app.Input.IsPressed(mapping.LEFT)
-	currRight := app.Input.IsPressed(mapping.RIGHT)
-
-	if currLeft && !app.prevLeft {
-		app.FontIndex--
-		if app.FontIndex < 0 {
-			app.FontIndex = len(app.FontPaths) - 1
-		}
-		app.loadSelectedFont()
-		app.dirty = true
+	for _, line := range samples {
+		d.Text.DrawText(font, line.text, sideMargin, y+ascent, line.color)
+		y += lineH + gap
 	}
 
-	if currRight && !app.prevRight {
-		app.FontIndex++
-		if app.FontIndex >= len(app.FontPaths) {
-			app.FontIndex = 0
-		}
-		app.loadSelectedFont()
-		app.dirty = true
-	}
-
-	app.prevLeft = currLeft
-	app.prevRight = currRight
-}
-
-func (app *Application) Draw() {
-	app.dirty = false
-	app.Display.Clear(ColorBlack)
-
-	screenWidth, screenHeight := app.Display.LogicalSize()
-
-	sideMargin := 20
-	topBottomMargin := 10
-
-	currentPathItem := app.FontPaths[app.FontIndex]
-
-	ascent, descent := app.CurrentFont.GetMetrics()
-	lineHeight := ascent + descent
-	lineGap := int(float64(lineHeight) * 0.20)
-	if lineGap < 2 {
-		lineGap = 2
-	}
-
-	currentTopY := topBottomMargin
-
-	titleText := "FONT TEST"
-	titleW, _ := app.CurrentFont.MeasureText(titleText)
-	titleX := (screenWidth - titleW) / 2
-	if titleX < sideMargin {
-		titleX = sideMargin
-	}
-	app.Drawer.Text.DrawText(app.CurrentFont, titleText, titleX, currentTopY+ascent, ColorWhite)
-	currentTopY += lineHeight + lineGap
-
-	infoText := fmt.Sprintf("[%d/%d] %s", app.FontIndex+1, len(app.FontPaths), currentPathItem.Name)
-	infoW, _ := app.CurrentFont.MeasureText(infoText)
-	infoX := (screenWidth - infoW) / 2
-	if infoX < sideMargin {
-		infoX = sideMargin
-	}
-	app.Drawer.Text.DrawText(app.CurrentFont, infoText, infoX, currentTopY+ascent, ColorGreen)
-	currentTopY += lineHeight + lineGap + 2
-
-	sUpper := "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	app.Drawer.Text.DrawText(app.CurrentFont, sUpper, sideMargin, currentTopY+ascent, ColorWhite)
-	currentTopY += lineHeight + lineGap
-
-	sLower := "abcdefghijklmnopqrstuvwxyz"
-	app.Drawer.Text.DrawText(app.CurrentFont, sLower, sideMargin, currentTopY+ascent, ColorBlue)
-	currentTopY += lineHeight + lineGap
-
-	sNumbers := "0123456789"
-	app.Drawer.Text.DrawText(app.CurrentFont, sNumbers, sideMargin, currentTopY+ascent, ColorYellow)
-	currentTopY += lineHeight + lineGap
-
-	sSymbols := "!@#$%^&*()_+-=[]{}\\|;:'\",.<>/?`~"
-	app.Drawer.Text.DrawText(app.CurrentFont, sSymbols, sideMargin, currentTopY+ascent, ColorCyan)
-	currentTopY += lineHeight + lineGap
-
-	sArabic := "مرحبا بك في إطار العمل"
-	app.Drawer.Text.DrawText(app.CurrentFont, sArabic, sideMargin, currentTopY+ascent, ColorYellow)
-	currentTopY += lineHeight + lineGap
-
-	sCJK := "こんにちは 世界 漢字 測試"
-	app.Drawer.Text.DrawText(app.CurrentFont, sCJK, sideMargin, currentTopY+ascent, ColorCyan)
-
-	exitMsg := "PRESS SELECT + START TO EXIT"
-	exitW, _ := app.CurrentFont.MeasureText(exitMsg)
-	exitX := (screenWidth - exitW) / 2
-	if exitX < sideMargin {
-		exitX = sideMargin
-	}
-	exitTopY := screenHeight - topBottomMargin - lineHeight
-	app.Drawer.Text.DrawText(app.CurrentFont, exitMsg, exitX, exitTopY+ascent, ColorRed)
-
-	navMsg := "< D-LEFT | D-RIGHT > CHANGE FONT"
-	navW, _ := app.CurrentFont.MeasureText(navMsg)
-	navX := (screenWidth - navW) / 2
-	if navX < sideMargin {
-		navX = sideMargin
-	}
-	navTopY := exitTopY - lineHeight - lineGap
-	app.Drawer.Text.DrawText(app.CurrentFont, navMsg, navX, navTopY+ascent, ColorGray)
-
-	err := app.Display.Update()
-	if err != nil {
-		logMsg("ERROR: fail to update display")
-		app.Running = false
-	}
-}
-
-func (app *Application) Run() {
-	logMsg("Run: Entering main loop...")
-
-	ticker := time.NewTicker(time.Second / 60)
-	defer ticker.Stop()
-
-	for app.Running {
-		app.Update()
-		if app.dirty {
-			app.Draw()
-		}
-		<-ticker.C
-	}
+	exitY := h - verticalEdge - lineH
+	centered("PRESS SELECT + START TO EXIT", exitY, colorRed)
+	centered("< D-LEFT | D-RIGHT > CHANGE FONT", exitY-lineH-gap, colorGray)
 }
 
 func main() {
-	var err error
-	logFile, err = os.OpenFile("/mnt/sdcard/test.log", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666)
-	if err != nil {
-		fmt.Printf("Failed to open log file: %v\n", err)
-	} else {
-		defer func() {
-			err := logFile.Close()
-			if err != nil {
-				panic(err)
-			}
-		}()
+	opts := scene.Options{
+		Display: display.Config{},
+		Screenshot: scene.Screenshot{
+			Dir:     "/mnt/sdcard/screenshots",
+			Buttons: []mapping.InputButton{mapping.L1, mapping.R1},
+		},
+		LogPath: "/mnt/sdcard/test.log",
 	}
-
-	logMsg("=== Font Tester Application starting ===")
-
-	defer func() {
-		if r := recover(); r != nil {
-			logMsg(fmt.Sprintf("CRASH PANIC DETECTED: %v", r))
-			logMsg(string(debug.Stack()))
-		}
-	}()
-
-	app := &Application{}
-	if err := app.Init(); err != nil {
-		logMsg(fmt.Sprintf("Main ERROR: Init failed: %v", err))
-		return
+	if err := scene.Run(opts, &fontScene{}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	defer app.Display.Close()
-	defer func() {
-		err := app.Input.Close()
-		if err != nil {
-			panic(err)
-		}
-	}()
-
-	app.Run()
-	logMsg("=== Application finished gracefully ===")
 }
